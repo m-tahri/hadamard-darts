@@ -1,0 +1,293 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage{microtype}
+\usepackage[colorlinks=true,linkcolor=black,urlcolor=blue]{hyperref}
+
+\setlength{\parskip}{0.6em}
+\setlength{\parindent}{0pt}
+
+\title{Hadamard-DARTS: Sphere-to-Simplex Lifting for Robust Neural Architecture Search}
+\author{Group members: Mehdi Tahri, Marie Sourroubille, Edoardo Crispi, Alessio Barsacchi}
+\date{\today}
+
+\begin{document}
+
+\maketitle
+\section{Background: What is DARTS?}
+
+Neural architecture search (NAS) tries to find a good network architecture automatically. DARTS (Liu et al., 2019) makes this cheap by searching for a small \emph{cell}, a graph where each edge $(i,j)$ applies one operation from a finite set $\mathcal{O}$ (convolutions, pooling, skip connection, \dots). Choosing one operation per edge is discrete, so DARTS relaxes it into a softmax-weighted mixture of all candidates:
+\begin{equation}
+  \bar{o}^{(i,j)}(x) = \sum_{o \in \mathcal{O}} \frac{\exp\big(\alpha_o^{(i,j)}\big)}{\sum_{o' \in \mathcal{O}} \exp\big(\alpha_{o'}^{(i,j)}\big)}\; o(x).
+\end{equation}
+The architecture is then described by continuous parameters $\alpha$, which can be learned by gradient descent together with the network weights $w$. This gives a bi-level problem:
+\begin{align}
+  \min_{\alpha} \;& \mathcal{L}_{\text{val}}\big(w^*(\alpha), \alpha\big) \\
+  \text{s.t.} \;& w^*(\alpha) = \arg\min_{w} \mathcal{L}_{\text{train}}(w, \alpha).
+\end{align}
+Solving the inner problem exactly is too expensive, so DARTS replaces $w^*(\alpha)$ by one gradient step on $w$ (second-order version), or ignores the dependence of $w$ on $\alpha$ altogether (first-order version), and alternates updates of $\alpha$ and $w$. At the end, the mixture is discretized by keeping the strongest operation on each edge.
+
+This is fast but fragile: the mixture we search is not the discrete network we keep (the \emph{discretization gap}), the search often drifts toward skip connections (Zela et al., 2020), and the one-step approximation of the bi-level problem is crude. These weaknesses motivate our two directions.
+
+
+\section{What do we want to do?}
+
+DARTS is known to be unreliable. The relaxed network we search is not the discrete network we keep, and the search often drifts toward poor architectures, for instance ones full of skip connections. Our goal is to improve DARTS if possible or at least measure why our method does not improves it.
+
+\paragraph{Relax the problem in a new continuous space.}
+DARTS uses a softmax mixture over candidate operations. We would like to look at a different continuous parametrization of the architecture space, one that may behave better when we go back to a discrete architecture at the end. The method we will use is the following.
+
+
+\section{Method: Hadamard Sphere-to-Simplex Lifting}
+
+\subsection{Core Mathematical Idea}
+The simplex $\Delta^{K-1}$ is a polytope with sharp corners and inequality constraints $p_k \ge 0$. The Hadamard lift removes all inequality constraints by introducing a variable $z$ on the unit Euclidean sphere $S^{K-1} = \{z \in \mathbb{R}^K \mid \|z\|_2 = 1\}$ and setting
+\begin{equation}
+    p = z \odot z \quad \Longleftrightarrow \quad p_k = z_k^2 \quad \text{for } k = 1, \dots, K.
+\end{equation}
+By construction, $p_k = z_k^2 \ge 0$ and $\sum_{k=1}^K p_k = \sum_{k=1}^K z_k^2 = \|z\|_2^2 = 1$. Therefore, $p \in \Delta^{K-1}$ \emph{exactly} without using any exponential or Softmax function.
+
+Crucially, exact zeros are now attained smoothly at finite points on the sphere: $p_k = 0 \iff z_k = 0$, which lies on the equator rather than at $-\infty$.
+
+\subsection{Process Applied to DARTS}
+For a cell with $E$ edges and $K$ candidate operations per edge:
+\begin{enumerate}[leftmargin=1.5em]
+    \item \textbf{Replace architecture parameters:} Replace the unconstrained matrix $\alpha \in \mathbb{R}^{E \times K}$ with sphere variables $z^{(e)} \in S^{K-1}$ for every edge $e \in \{1,\dots,E\}$. Initialize near the uniform point $z_k^{(e)} = \frac{1}{\sqrt{K}} + \epsilon$ (with small Gaussian noise $\epsilon \sim \mathcal{N}(0, 10^{-3})$ to break symmetry) and normalize each row to unit $\ell_2$-norm.
+    \item \textbf{Forward pass (Mixed Operation):} Compute the operation weights directly as
+    \begin{equation}
+        p^{(e)} = z^{(e)} \odot z^{(e)}, \qquad
+        \bar{o}^{(e)}(x) = \sum_{k=1}^{K} p_k^{(e)} \, o_k(x; w).
+    \end{equation}
+    \item \textbf{Bi-level weight update ($w$):} With $z$ fixed, perform a standard gradient descent step on the training loss $\mathcal{L}_{\text{train}}(w, z \odot z)$ to update network weights $w$.
+    \item \textbf{Bi-level architecture update ($z$ on the sphere):}
+    Let $f(p) = \mathcal{L}_{\text{val}}(w', p)$ and $g(z) = f(z \odot z)$. By the chain rule, the Euclidean gradient with respect to $z^{(e)}$ is
+    \begin{equation}
+        \nabla_{z^{(e)}} g = 2 \, \nabla_{p^{(e)}} f \odot z^{(e)}.
+    \end{equation}
+    To stay on the unit sphere, project this gradient onto the tangent space $T_z S^{K-1} = \{v \in \mathbb{R}^K \mid v^\top z = 0\}$:
+    \begin{equation}
+        \operatorname{grad}_{S^{K-1}} g(z^{(e)}) = \nabla_{z^{(e)}} g - \big((\nabla_{z^{(e)}} g)^\top z^{(e)}\big) z^{(e)}.
+    \end{equation}
+    Update along the negative Riemannian gradient with learning rate $\eta_\alpha$, then retract back onto the sphere by $\ell_2$-normalization:
+    \begin{equation}
+        z^{(e)} \leftarrow \frac{z^{(e)} - \eta_\alpha \, \operatorname{grad}_{S^{K-1}} g(z^{(e)})}{\left\|z^{(e)} - \eta_\alpha \, \operatorname{grad}_{S^{K-1}} g(z^{(e)})\right\|_2}.
+    \end{equation}
+    \item \textbf{Discretization and retraining:} At the end of search, select $k^* = \arg\max_k \big(z_k^{(e)}\big)^2$ on each edge, prune the other operations, and retrain the resulting discrete architecture from scratch.
+\end{enumerate}
+
+\subsection{Why It Helps Discretization}
+Unlike Softmax, the multiplicative factor $2 z_k$ in the gradient naturally dampens weak operations as $z_k \to 0$ while allowing exact boundary points to be reached cleanly. Furthermore, theoretical results show that second-order stationary points of $g(z)$ on $S^{K-1}$ correspond directly to second-order KKT points of $f(p)$ on $\Delta^{K-1}$, preventing artificial saddle points introduced by the reparameterization.
+
+
+\section{Main research question:}
+
+To what extent does replacing DARTS’s Softmax relaxation with a Hadamard sphere to simplex lift reduce the discretization gap and in what way does it affect the final accuracy and search cost?
+\section{Research Hypotheses}
+
+The proposed research is based on the hypothesis that the geometry
+of the continuous architecture parametrization influences the
+optimization dynamics, the discretization process and the quality
+of the final architecture.
+
+Standard DARTS relies on a Softmax based relaxation, which allows
+the supernet to exploit combinations of candidate operations that
+may no longer be available after discretization. By introducing
+the Hadamard sphere to simplex parametrization, we aim to investigate
+whether a different optimization geometry can alleviate this
+discrepancy.
+
+We formulate the following research hypotheses:
+
+\begin{itemize}
+
+    \item \textbf{Improved continuous discrete alignment.}
+
+    We hypothesize that the Hadamard parametrization reduces the
+    discretization gap compared with standard DARTS. Its ability
+    to represent boundary points of the probability simplex using
+    finite parameter values may encourage more concentrated
+    architectural distributions, making the continuous supernet
+    more representative of the final discrete architecture.
+
+    \item \textbf{Improved search stability and architecture
+    quality.}
+
+    We hypothesize that Riemannian gradient updates on the unit
+    sphere reduce the variability of final architecture performance
+    across different random seeds while maintaining or improving
+    the average classification accuracy compared with standard
+    DARTS.
+
+    However, gradient attenuation near zero valued components
+    could also lead to premature suppression of candidate
+    operations. This potential limitation will be investigated
+    through the evolution of architectural probabilities during
+    the search.
+
+    \item \textbf{ Computational efficiency.}
+
+    We hypothesize that the proposed method introduces limited
+    computational overhead compared with first order DARTS.
+    The additional operations consist primarily of gradient
+    projection onto the tangent space and normalization onto
+    the unit sphere, without requiring explicit Hessian
+    computations or additional neural networks.
+
+\end{itemize}
+
+These hypotheses will be evaluated independently, since a smaller
+discretization gap does not necessarily imply higher final
+architecture accuracy or greater search stability.
+
+\section{Why is it novel / useful?}
+
+This is a first look at the literature, and we will extend it in the first weeks.
+
+\begin{itemize}[leftmargin=1.5em]
+  \item \textbf{Original DARTS and its failure modes.} Several papers document that DARTS can collapse or give a large gap between the searched supernet and the final architecture (e.g.\ Zela et al., 2020, R-DARTS). Many fixes are regularization or early stopping, which treat the symptoms.
+  \item \textbf{Other relaxations.} Methods such as SNAS and GDAS replace the softmax with stochastic, Gumbel-based sampling. This shows that the choice of relaxation matters, and that the softmax is not the only option.
+  
+\end{itemize}
+
+\section{Baselines and Experimental Evaluation}
+
+To evaluate the effectiveness of the proposed Hadamard
+parametrization, we will compare it with the baseline established method.This baseline will allow us to assess whether the proposed
+geometric approach can achieve competitive stability and architecture quality compared with an established regularization based method.
+
+
+\subsection{Baseline Methods}
+
+\begin{itemize}
+
+    \item \textbf{Standard DARTS (Liu et al., 2019).}
+
+    Standard DARTS will serve as the primary baseline. It
+    represents architectural decisions through a Softmax weighted
+    mixture of candidate operations and optimizes architecture
+    parameters and network weights through a bi level optimization
+    framework.
+
+    This comparison will establish whether the proposed Hadamard
+    parametrization improves continuous discrete alignment,
+    search stability and final architecture performance relative
+    to the conventional approach.
+
+
+\end{itemize}
+
+\subsection{Experimental Setup}
+
+The main experiments will be conducted on NAS Bench 201
+(Dong and Yang, 2020) using CIFAR 10. This benchmark provides
+independently evaluated results for 15,625 discrete architectures,
+allowing efficient evaluation of the selected architectures
+without repeated full retraining.
+
+To maintain a realistic computational budget, we will adopt
+a first order bi level optimization framework implemented in
+PyTorch.
+
+All methods will be evaluated using consistent search spaces,
+data splits, network configurations, initial architectural
+probability distributions and search budgets. Method specific
+hyperparameters will be selected using comparable tuning budgets.
+
+Additional experiments in the original DARTS search space will
+be considered only if sufficient time and computational
+resources remain.
+
+\subsection{Evaluation Metrics}
+
+The following metrics will be used to evaluate the proposed
+method and the selected baselines:
+
+\begin{itemize}
+
+    \item \textbf{Discretization gap:} The difference in validation
+    accuracy between the continuous supernet and the corresponding
+    discrete architecture evaluated using inherited weights.
+
+    \item \textbf{Final architecture accuracy:} The independently
+    evaluated classification accuracy of the selected discrete
+    architecture, obtained from NAS Bench 201.
+
+    \item \textbf{Search stability:} The standard deviation of
+    final architecture accuracy across different random seeds.
+
+    \item \textbf{Architectural sparsity:} The evolution of the
+    average entropy of operation probabilities throughout
+    the search.
+
+    \item \textbf{Architectural composition:} The distribution
+    of selected operations, with particular attention to
+    skip connections and zero operations.
+
+    \item \textbf{Computational efficiency:} The search runtime
+    and computational overhead relative to standard DARTS.
+
+\end{itemize}
+
+The discretization gap will be quantified as
+
+\begin{equation}
+    \Delta_{\mathrm{disc}} =
+    A_{\mathrm{continuous}} -
+    A_{\mathrm{discrete}},
+\end{equation}
+
+where both accuracies are measured on the same validation
+dataset before independent retraining.
+
+Architectural concentration will additionally be evaluated
+through the average entropy across all edges:
+
+\begin{equation}
+    \overline{H}(P) =
+    -\frac{1}{E}
+    \sum_{e=1}^{E}
+    \sum_{k=1}^{K}
+    p_k^{(e)} \log p_k^{(e)},
+\end{equation}
+
+where $E$ denotes the number of edges and $K$ the number
+of candidate operations per edge, with the convention
+$0\log 0 = 0$.
+
+Lower entropy indicates more concentrated architectural
+probabilities and a closer representation to discrete
+operation selection.
+
+By evaluating these metrics jointly, we aim to determine
+whether the proposed parametrization improves the reliability
+of differentiable architecture search while preserving
+computational efficiency and final architecture quality.
+
+\section{Preliminary Planning}
+
+\begin{itemize}
+    \item \textbf{Week 1:} Literature review, baseline implementation and selection of the final research direction.
+
+    \item \textbf{Week 2:} Development, implementation and eventual modification.
+
+    \item \textbf{Week 3:} Experimental evaluation and comparison with existing methods.
+
+    \item \textbf{Week 4:} Analysis of results, poster preparation and report writing.
+\end{itemize}
+\paragraph{Evaluation.}
+\begin{itemize}[leftmargin=1.5em]
+  \item \emph{NAS-Bench-201}: since every architecture has a known accuracy, we can evaluate searches immediately and run several seeds on limited compute. This would be our main testbed.
+  \item \emph{DARTS search space on CIFAR-10}: to check that results carry over beyond the benchmark, with full training only for a few final architectures.
+  \item \emph{What we would measure}: final accuracy over multiple seeds, the gap between the supernet and the discrete architecture, the content of the final architecture (for instance the number of skip connections), and the search cost.
+  \item Q. Li, D. McKenzie, and W. Yin, ``From the simplex to the sphere: Faster constrained optimization using the Hadamard parametrization,'' \emph{Information and Inference: A Journal of the IMA}, vol. 12, no. 3, pp. 1898--1937, 2023. (arXiv:2112.05273)
+    \item P.-A. Absil, R. Mahony, and R. Sepulchre, \emph{Optimization Algorithms on Matrix Manifolds}. Princeton University Press, 2008.
+    \item H. Li, N. Boumal, and A. Eftekhari, ``Are Riemannian optimization methods better for simplex-constrained problems?'' / N. Boumal, \emph{An Introduction to Optimization on Smooth Manifolds}. Cambridge University Press, 2023.
+\end{itemize}
+
+\end{document}

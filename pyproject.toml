@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hadamard-darts"
+version = "0.1.0"
+description = "Sphere-to-simplex (Hadamard) lifting for robust differentiable neural architecture search"
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [
+    { name = "Mehdi Tahri" },
+    { name = "Marie Sourroubille" },
+    { name = "Edoardo Crispi" },
+    { name = "Alessio Barsacchi" },
+]
+dependencies = [
+    "torch>=2.1",
+    "numpy>=1.26",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "black>=24.0",
+    "ruff>=0.4",
+    "pre-commit>=3.6",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.black]
+line-length = 100
+
+[tool.ruff]
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
